@@ -1,11 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:hiddify/core/theme/wow_theme.dart';
 import 'package:hiddify/utils/platform_utils.dart';
-
-const _light = Color(0xFFFBF8FF);
-const _dark = Color(0xFF121318);
 
 /// The native splash, the Hiddify logo on the app's background, from the tap until the app shows its first
 /// screen. Removed once: removing it twice fails an assertion.
@@ -49,10 +46,21 @@ class _Splash extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = View.of(context).platformDispatcher.platformBrightness == Brightness.dark;
     return ColoredBox(
-      color: dark ? _dark : _light,
-      child: Center(child: SvgPicture.asset('assets/images/logo.svg', width: 96, height: 96)),
+      color: WowColors.obsidian,
+      child: Center(
+        child: Container(
+          width: 76,
+          height: 76,
+          decoration: BoxDecoration(
+            color: WowColors.mintDim,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: WowColors.mint.withValues(alpha: 0.4)),
+          ),
+          alignment: Alignment.center,
+          child: const WowLogo(size: 42, color: WowColors.mint),
+        ),
+      ),
     );
   }
 }

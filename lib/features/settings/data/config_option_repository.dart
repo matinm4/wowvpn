@@ -39,14 +39,14 @@ abstract class ConfigOptions {
 
   static final defaultProxy = PreferencesNotifier.create<DefaultProxy, String>(
     "default-proxy",
-    DefaultProxy.balance,
-    mapFrom: (value) => DefaultProxy.values.firstWhere((e) => e.key == value, orElse: () => DefaultProxy.balance),
+    DefaultProxy.lowest,
+    mapFrom: (value) => DefaultProxy.values.firstWhere((e) => e.key == value, orElse: () => DefaultProxy.lowest),
     mapTo: (value) => value.key,
   );
 
   static final region = PreferencesNotifier.create<Region, String>(
     "region",
-    Region.other,
+    Region.ir,
     mapFrom: Region.values.byName,
     mapTo: (value) => value.name,
   );

@@ -1,59 +1,62 @@
 import 'dart:async';
 
 import 'package:accessibility_tools/accessibility_tools.dart';
-import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:hiddify/core/app_info/app_info_provider.dart';
 import 'package:hiddify/core/localization/fallback_localizations.dart';
-import 'package:hiddify/core/localization/locale_extensions.dart';
-import 'package:hiddify/core/localization/locale_preferences.dart';
 import 'package:hiddify/core/localization/translations.dart';
 import 'package:hiddify/core/model/constants.dart';
 import 'package:hiddify/core/notification/in_app_notification_controller.dart';
-import 'package:hiddify/core/preferences/general_preferences.dart';
-import 'package:hiddify/core/router/dialog/dialog_notifier.dart';
 import 'package:hiddify/core/router/go_router/go_router_notifier.dart';
 import 'package:hiddify/core/router/go_router/helper/active_breakpoint_notifier.dart';
-import 'package:hiddify/core/theme/app_theme.dart';
-import 'package:hiddify/core/theme/theme_preferences.dart';
+import 'package:hiddify/core/theme/wow_theme.dart';
 import 'package:hiddify/core/utils/low_battery.dart';
 import 'package:hiddify/core/widget/ambient_motion.dart';
 import 'package:hiddify/features/app_based_routing/overview/app_based_routing_notifier.dart';
-import 'package:hiddify/features/app_update/notifier/app_update_notifier.dart';
+import 'package:hiddify/features/connection/model/connection_status.dart';
 import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
 import 'package:hiddify/features/connection/widget/connection_wrapper.dart';
 import 'package:hiddify/features/crash_report/notifier/crash_report_notifier.dart';
 import 'package:hiddify/features/crash_report/notifier/trace_session_notifier.dart';
+import 'package:hiddify/features/profile/notifier/default_anonymous_profile.dart';
 import 'package:hiddify/features/profile/notifier/profiles_update_notifier.dart';
+import 'package:hiddify/features/proxy/auto/sticky_auto_controller.dart';
 import 'package:hiddify/features/shortcut/shortcut_wrapper.dart';
 import 'package:hiddify/features/system_tray/notifier/system_tray_notifier.dart';
 import 'package:hiddify/features/window/widget/window_wrapper.dart';
 import 'package:hiddify/hiddifycore/hiddify_core_service_provider.dart';
 import 'package:hiddify/utils/utils.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:upgrader/upgrader.dart';
 
 bool _debugAccessibility = false;
 bool isOnPauseCalled = false;
-
-const _telegramOfferDelay = Duration(minutes: 2);
-const _telegramFirstOfferAfter = Duration(days: 3);
-const _telegramOfferEvery = Duration(days: 30);
 
 class App extends HookConsumerWidget with WidgetsBindingObserver, PresLogger {
   const App({super.key});
 
   void onPause(WidgetRef ref) {
-    if (PlatformUtils.isDesktop) return;
+    // Android keeps the core in this process; tearing down the front gRPC channel forces resume to
+    // recycle bgChannel and disrupt live streams while VPNService is running.
+    if (PlatformUtils.isDesktop || PlatformUtils.isAndroid) return;
     isOnPauseCalled = true;
     ref.read(hiddifyCoreServiceProvider).closeFront();
   }
 
   void onResume(WidgetRef ref) {
-    // if (PlatformUtils.isDesktop) return;
+    if (PlatformUtils.isAndroid) {
+      unawaited(() async {
+        final service = ref.read(hiddifyCoreServiceProvider);
+        if (!service.core.isInitialized() || !await service.core.isActiveFg()) {
+          await service.init();
+        }
+      }());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.invalidate(appBasedRoutingProvider);
+      });
+      return;
+    }
     ref.read(hiddifyCoreServiceProvider).init();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -66,55 +69,25 @@ class App extends HookConsumerWidget with WidgetsBindingObserver, PresLogger {
   Widget build(BuildContext context, WidgetRef ref) {
     setupStateListener(ref);
     final router = ref.watch(goRouterNotiferProvider);
-    final locale = ref.watch(localePreferencesProvider);
-    final themeMode = ref.watch(themePreferencesProvider);
-    final theme = AppTheme(themeMode, locale.preferredFontFamily);
-    final upgrader = ref.watch(upgraderProvider);
+    final wowTheme = useMemoized(buildWowDarkTheme);
     final activeBreakpoint = Breakpoint(context).activeBreakpoint;
 
+    ref.listen(stickyAutoControllerProvider, (_, _) {});
     ref.listen(foregroundProfilesUpdateNotifierProvider, (_, _) {});
-    // detailed logging from Report a problem ends on time, also when the app was closed meanwhile
     ref.listen(traceSessionProvider, (_, _) {});
     if (PlatformUtils.isAndroid) ref.listen(appBasedRoutingProvider, (_, _) {});
     if (PlatformUtils.isDesktop) ref.listen(systemTrayNotifierProvider, (_, _) {});
 
-    // a crash in the previous run is offered for sending once the first frame is up
     useEffect(() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         ref.read(crashReportNotifierProvider.notifier).checkOnStart();
-      });
-      // outside a store, a new release is offered once a day, a while after the start
-      final updateCheck = Timer(const Duration(seconds: 20), () async {
-        final release = await ref.read(appUpdateNotifierProvider.notifier).checkOnStart();
-        if (release == null) return;
-        await ref
-            .read(dialogNotifierProvider.notifier)
-            .showNewVersion(
-              currentVersion: ref.read(appInfoProvider).requireValue.presentVersion,
-              newVersion: release,
-              canIgnore: true,
-            );
-      });
-      // the Telegram channel is offered a few days after the first use, then once a month,
-      // some minutes into a run so it does not meet the update or crash report dialogs
-      final telegramOffer = Timer(_telegramOfferDelay, () async {
-        if (!ref.read(Preferences.introCompleted)) return;
-        final now = DateTime.now();
-        final firstUsed = ref.read(Preferences.firstUsedAt);
-        if (firstUsed == null) {
-          await ref.read(Preferences.firstUsedAt.notifier).update(now);
-          return;
+        if (!ref.read(serviceRunningProvider) && !ref.read(previewProxyModeProvider)) {
+          setPersistedSessionStartedAt(ref, null);
         }
-        if (now.difference(firstUsed) < _telegramFirstOfferAfter) return;
-        final offered = ref.read(Preferences.telegramChannelOfferedAt);
-        if (offered != null && now.difference(offered) < _telegramOfferEvery) return;
-        await ref.read(Preferences.telegramChannelOfferedAt.notifier).update(now);
-        await ref.read(dialogNotifierProvider.notifier).showTelegramChannel();
+        unawaited(ref.read(previewProxyControllerProvider).ensureVpnMode());
+        unawaited(ref.read(defaultAnonymousProfileProvider.notifier).ensureReady());
       });
-      return () {
-        updateCheck.cancel();
-        telegramOffer.cancel();
-      };
+      return null;
     }, const []);
 
     // updating ActiveBreakpointNotifier value
@@ -155,57 +128,45 @@ class App extends HookConsumerWidget with WidgetsBindingObserver, PresLogger {
       return null;
     }, [decorate]);
     ref.listen(connectionNotifierProvider, (previous, next) {
-      if (previous?.valueOrNull != next.valueOrNull) wakeAmbientMotion();
+      final status = next.valueOrNull;
+      if (previous?.valueOrNull != status) wakeAmbientMotion();
+      if (ref.read(previewProxyModeProvider)) return;
+      final started = ref.read(sessionStartedAtProvider);
+      if (status is Connected && started == null) {
+        setPersistedSessionStartedAt(ref, DateTime.now());
+      } else if (status is Disconnected) {
+        if (started != null) setPersistedSessionStartedAt(ref, null);
+      }
     });
     return TickerMode(
       enabled: animate,
       child: WindowWrapper(
         ShortcutWrapper(
           ConnectionWrapper(
-            DynamicColorBuilder(
-              builder: (ColorScheme? lightColorScheme, ColorScheme? darkColorScheme) {
-                return MaterialApp.router(
-                  routerConfig: router,
-                  scaffoldMessengerKey: appScaffoldMessengerKey,
-                  locale: locale.flutterLocale,
-                  supportedLocales: AppLocaleUtils.supportedLocales,
-                  localizationsDelegates: appLocalizationsDelegates,
-                  debugShowCheckedModeBanner: false,
-                  themeMode: themeMode.flutterThemeMode,
-                  theme: theme.lightTheme(lightColorScheme),
-                  darkTheme: theme.darkTheme(darkColorScheme),
-                  title: Constants.appName,
-                  builder: (context, child) {
-                    final theme = Theme.of(context);
-                    child = SnackBarHost(
-                      child: upgrader == null
-                          ? child ?? const SizedBox()
-                          : UpgradeAlert(
-                              upgrader: upgrader,
-                              navigatorKey: router.routerDelegate.navigatorKey,
-                              child: child ?? const SizedBox(),
-                            ),
-                    );
-                    if (kDebugMode && _debugAccessibility) {
-                      return AccessibilityTools(checkFontOverflows: true, child: child);
-                    }
-                    return AnnotatedRegion<SystemUiOverlayStyle>(
-                      // The page draws behind the bars, but with 3-button navigation, and with
-                      // gestures on One UI, Android paints a navigation bar background over the
-                      // page's bottom in this color. Without it that strip is dark or black
-                      // (#2532).
-                      value: SystemUiOverlayStyle(
-                        systemNavigationBarColor: theme.scaffoldBackgroundColor,
-                        statusBarIconBrightness: theme.brightness == Brightness.dark
-                            ? Brightness.light
-                            : Brightness.dark,
-                        systemNavigationBarIconBrightness: theme.brightness == Brightness.dark
-                            ? Brightness.light
-                            : Brightness.dark,
-                      ),
-                      child: child,
-                    );
-                  },
+            MaterialApp.router(
+              routerConfig: router,
+              scaffoldMessengerKey: appScaffoldMessengerKey,
+              locale: const Locale('en'),
+              supportedLocales: AppLocaleUtils.supportedLocales,
+              localizationsDelegates: appLocalizationsDelegates,
+              debugShowCheckedModeBanner: false,
+              themeMode: ThemeMode.dark,
+              theme: wowTheme,
+              darkTheme: wowTheme,
+              title: Constants.appName,
+              builder: (context, child) {
+                final content = SnackBarHost(child: child ?? const SizedBox());
+                if (kDebugMode && _debugAccessibility) {
+                  return AccessibilityTools(checkFontOverflows: true, child: content);
+                }
+                return AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: const SystemUiOverlayStyle(
+                    statusBarColor: Colors.transparent,
+                    systemNavigationBarColor: WowColors.obsidian,
+                    statusBarIconBrightness: Brightness.light,
+                    systemNavigationBarIconBrightness: Brightness.light,
+                  ),
+                  child: content,
                 );
               },
             ),

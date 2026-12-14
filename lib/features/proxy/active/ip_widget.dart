@@ -159,9 +159,10 @@ const Map<String, OrgIconData> organizationData = {
   "cloudflare": OrgIconData(SimpleIcons.cloudflare, SimpleIconColors.cloudflare),
   "hetzner": OrgIconData(SimpleIcons.hetzner, SimpleIconColors.hetzner),
   "ovh": OrgIconData(SimpleIcons.ovh, SimpleIconColors.ovh),
-  "azure": OrgIconData(SimpleIcons.microsoftazure, SimpleIconColors.microsoftazure),
-  "amazon": OrgIconData(SimpleIcons.amazonaws, SimpleIconColors.amazonaws),
-  "oracle": OrgIconData(SimpleIcons.oracle, SimpleIconColors.oracle),
+  // azure/amazon/oracle icons were removed from the simple-icons set, so their brand colors are used directly
+  "azure": OrgIconData(Icons.cloud, Color(0xFF0078D4)),
+  "amazon": OrgIconData(Icons.cloud, Color(0xFFFF9900)),
+  "oracle": OrgIconData(Icons.cloud, Color(0xFFF80000)),
   "fastly": OrgIconData(SimpleIcons.fastly, SimpleIconColors.fastly),
   "digitalocean": OrgIconData(SimpleIcons.digitalocean, SimpleIconColors.digitalocean),
   "alibaba": OrgIconData(SimpleIcons.alibabacloud, SimpleIconColors.alibabacloud),
